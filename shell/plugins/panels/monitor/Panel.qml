@@ -57,6 +57,9 @@ Panel {
   //                  external one to mirror it on.
   //   "layout"     - the arrangement of the displays; ctrl+h/j/k/l places
   //                  the shown one left of, below, above or right of the rest.
+  //   "advanced"   - the switch for the display's own controls, when it can be
+  //                  reached over DDC/CI.
+  //   "control:…"  - one row per control it offers, a slider or pills.
   // Every section is one row: j/k steps between them, h/l moves a slider or
   // walks a row of pills, identical to bluetooth's header. r opens the shown
   // display's rotate menu from anywhere, which j/k and Enter then walk.
@@ -88,6 +91,7 @@ Panel {
         resolutions: resolutions.length > 1 ? resolutions : [],
         refreshes: Model.refreshOptions(display.availableModes, display.width, display.height),
         refreshRate: Number(display.refreshRate) || 0,
+        ddc: display.ddc === true,
         specs: Model.displaySpecs(display, Commons.I18n.formatNumber)
       })
     }
@@ -183,13 +187,50 @@ Panel {
   readonly property bool mirrorAvailable: internalEnabled && externalMonitor !== "" && (!mirrorEnabled || mirrorManaged || pendingMirror !== "")
   readonly property var mirrorModes: ["mirror", "extend"]
 
+  // The display's own controls (contrast, color, input and the like), shown
+  // below the rest once switched on. The choice is kept in the bar entry.
+  readonly property bool advanced: setting("advanced", false) === true
+  readonly property bool advancedAvailable: current !== null && current.ddc
+
+  function toggleAdvanced() {
+    root.settings = Object.assign({}, root.settings, { advanced: !root.advanced })
+    if (root.bar && root.bar.shell) root.bar.shell.updateEntryInline(root.moduleName, root.settings)
+  }
+
+  DisplayControls {
+    id: ddc
+    monitor: root.opened && root.advancedAvailable ? root.current.name : ""
+    full: root.advanced
+    onBrightnessRead: function(name, percent) {
+      if (percent !== root.brightnessOf(name)) root.showBrightness(name, percent)
+    }
+  }
+
+  readonly property var controlTitles: ({
+    contrast: Commons.I18n.t("monitor.contrast"),
+    preset: Commons.I18n.t("monitor.colorPreset"),
+    red: Commons.I18n.t("monitor.redGain"),
+    green: Commons.I18n.t("monitor.greenGain"),
+    blue: Commons.I18n.t("monitor.blueGain"),
+    mode: Commons.I18n.t("monitor.pictureMode"),
+    volume: Commons.I18n.t("monitor.speakerVolume"),
+    input: Commons.I18n.t("monitor.input"),
+    reset: Commons.I18n.t("monitor.reset")
+  })
+
+  // The control a "control:…" section is for, or null for any other section.
+  function sectionControl(section) {
+    return section.indexOf("control:") === 0 ? ddc.control(section.slice(8)) : null
+  }
+
   function displayGlyph(entry) {
     return entry && entry.builtIn ? "󰌢" : "󰍹"
   }
 
   // A lone slider, held at the -1 sentinel.
   function isSliderSection(section) {
-    return section === "textsize" || section === "brightness"
+    var control = sectionControl(section)
+    return section === "textsize" || section === "brightness" || (control !== null && control.type === "range")
   }
 
   // A display's brightness percent, or -1 when it can't be controlled.
@@ -241,6 +282,8 @@ Panel {
     if (current && current.refreshes.length > 0) list.push("refresh")
     if (mirrorAvailable) list.push("mirror")
     if (layoutMovable) list.push("layout")
+    if (advancedAvailable) list.push("advanced")
+    for (var i = 0; i < ddc.controls.length; i++) list.push("control:" + ddc.controls[i].id)
     return list
   }
 
@@ -250,7 +293,9 @@ Panel {
     if (section === "resolution") return current ? current.resolutions.length : 0
     if (section === "refresh") return current ? current.refreshes.length : 0
     if (section === "mirror") return mirrorModes.length
-    if (section === "layout") return 1
+    if (section === "layout" || section === "advanced") return 1
+    var control = sectionControl(section)
+    if (control) return control.options.length
     return 0  // sliders: only the sentinel at -1
   }
 
@@ -259,6 +304,8 @@ Panel {
     if (section === "displays") return Math.max(0, currentIndex)
     // The other choice, so arriving shows as it turns bold, and Enter switches.
     if (section === "mirror") return mirrorEnabled ? 1 : 0
+    var control = sectionControl(section)
+    if (control) return Math.max(0, control.options.indexOf(ddc.values[control.id]))
     return 0
   }
 
@@ -285,6 +332,12 @@ Panel {
   // h/l: a slider moves, the picker shows the next display and a row of pills
   // walks its pills. The layout takes ctrl+h/l instead, like ctrl+j/k.
   function moveCursorH(delta) {
+    var control = sectionControl(focusSection)
+    if (control && control.type === "range") {
+      var step = Math.max(1, Math.round(control.max / 20))
+      ddc.set(control.id, Math.max(0, Math.min(control.max, ddc.values[control.id] + delta * step)))
+      return
+    }
     if (focusSection === "brightness") {
       if (current) adjustBrightness(current.name, delta * 5)
     } else if (focusSection === "textsize") {
@@ -293,7 +346,7 @@ Panel {
       var next = Math.max(0, Math.min(segments.length - 1, currentIndex + delta))
       selectDisplay(segments[next].name)
       selectedIndex = next
-    } else if (focusSection === "scale" || focusSection === "resolution" || focusSection === "refresh" || focusSection === "mirror") {
+    } else if (focusSection === "scale" || focusSection === "resolution" || focusSection === "refresh" || focusSection === "mirror" || control) {
       selectedIndex = Math.max(0, Math.min(sectionCount(focusSection) - 1, selectedIndex + delta))
     }
   }
@@ -301,6 +354,15 @@ Panel {
   function activateCursor() {
     if (focusSection === "mirror" && selectedIndex >= 0 && selectedIndex < mirrorModes.length) {
       setMirror(mirrorModes[selectedIndex] === "mirror")
+      return
+    }
+    if (focusSection === "advanced") {
+      toggleAdvanced()
+      return
+    }
+    var control = sectionControl(focusSection)
+    if (control && selectedIndex >= 0 && selectedIndex < control.options.length) {
+      ddc.press(control.id, control.options[selectedIndex])
       return
     }
     if (!current) return
@@ -397,6 +459,7 @@ Panel {
   function setDisplayBrightness(name, value) {
     var percent = Model.clampBrightness(value)
     showBrightness(name, percent)
+    ddc.hold()
     root.pendingBrightnessMonitor = name
     root.pendingBrightnessPercent = percent
 
@@ -413,6 +476,7 @@ Panel {
   function previewBrightness(name, value) {
     var percent = Model.clampBrightness(value)
     showBrightness(name, percent)
+    ddc.hold()
     root.pendingBrightnessMonitor = name
     root.pendingBrightnessPercent = percent
     brightnessDebounce.restart()
@@ -1402,6 +1466,62 @@ Panel {
               opacity: shown ? 1 : 0
             }
           }
+
+          // ---------- The display's own controls ----------
+          PanelSeparator {
+            visible: root.advancedAvailable
+            foreground: root.bar.foreground
+          }
+
+          Item {
+            id: advancedRow
+            visible: root.advancedAvailable
+            width: parent.width
+            implicitHeight: Math.max(advancedHeader.implicitHeight, advancedSwitch.implicitHeight)
+
+            PanelSectionHeader {
+              id: advancedHeader
+              text: Commons.I18n.t("monitor.advanced")
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            ToggleSwitch {
+              id: advancedSwitch
+              trackHeight: Style.space(20)
+              checked: root.advanced
+              hasCursor: root.cursorActive && root.focusSection === "advanced"
+              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(advancedRow)
+              foreground: root.bar.foreground
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+              onHovered: function(on) { if (on) root.pointAt("advanced", 0) }
+              onToggled: root.toggleAdvanced()
+            }
+          }
+
+          Text {
+            visible: root.advancedAvailable && root.advanced && ddc.controls.length === 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: ddc.ready ? Commons.I18n.t("monitor.noControls") : Commons.I18n.t("monitor.loadingControls")
+            color: Qt.darker(root.bar.foreground, 1.55)
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Repeater {
+            model: ddc.controls
+
+            ControlRow {
+              width: panelColumn.width
+              pillInset: panelColumn.sliderInset
+            }
+          }
         }
       }
 
@@ -1523,6 +1643,121 @@ Panel {
 
     onClicked: if (root.current) root.setResolution(root.current.name, root.current.current + "@" + option.rate)
     onHovered: function(isHovered) { if (isHovered) root.pointAt("refresh", refreshPill.refreshIndex) }
+  }
+
+  // One of the display's own controls: its name, then a slider with its level
+  // or a row of pills.
+  component ControlRow: Column {
+    id: controlRow
+    required property var modelData
+    property real pillInset: 0
+
+    readonly property string section: "control:" + modelData.id
+    readonly property bool isRange: modelData.type === "range"
+    readonly property var value: ddc.values[modelData.id]
+
+    spacing: Style.space(6) + (isRange ? 0 : pillInset)
+    bottomPadding: isRange ? 0 : pillInset
+
+    Item {
+      width: parent.width
+      implicitHeight: Math.max(controlHeader.implicitHeight, controlStatus.implicitHeight)
+
+      PanelSectionHeader {
+        id: controlHeader
+        text: root.controlTitles[controlRow.modelData.id] || ""
+        foreground: root.bar.foreground
+        fontFamily: root.bar.fontFamily
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      // A slider's level, or what a second press does while one is waited for.
+      Text {
+        id: controlStatus
+        textFormat: Text.PlainText
+        text: {
+          if (controlRow.isRange)
+            return Commons.I18n.formatNumber(Math.round(controlSlider.dragging ? controlSlider.liveValue : controlRow.value || 0))
+          if (ddc.armed.indexOf(controlRow.modelData.id + ":") !== 0) return ""
+          return controlRow.modelData.id === "input" ? Commons.I18n.t("monitor.confirmInput") : Commons.I18n.t("monitor.confirmReset")
+        }
+        color: controlRow.isRange ? Qt.darker(root.bar.foreground, 1.4) : Commons.Color.accent
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        anchors.right: parent.right
+        anchors.rightMargin: Style.space(6)
+        anchors.verticalCenter: parent.verticalCenter
+      }
+    }
+
+    CursorSurface {
+      id: controlSliderRow
+      visible: controlRow.isRange
+      width: parent.width
+      height: controlSlider.implicitHeight + Style.spacing.controlGap
+      hasCursor: controlRow.isRange && root.cursorActive && root.focusSection === controlRow.section
+      onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(controlSliderRow)
+      foreground: root.bar.foreground
+      outline: true
+
+      PanelSlider {
+        id: controlSlider
+        bar: root.bar
+        anchors.fill: parent
+        anchors.leftMargin: Style.space(6)
+        anchors.rightMargin: Style.space(6)
+        minimum: 0
+        maximum: Math.max(1, controlRow.modelData.max)
+        step: 1
+        integer: true
+        value: controlRow.isRange ? controlRow.value || 0 : 0
+        onMoved: function(v) { ddc.set(controlRow.modelData.id, Math.round(v)) }
+        onReleased: function(v) { ddc.set(controlRow.modelData.id, Math.round(v)) }
+      }
+
+      HoverHandler {
+        onHoveredChanged: if (hovered) root.pointAt(controlRow.section, -1)
+      }
+    }
+
+    Grid {
+      id: controlGrid
+      visible: !controlRow.isRange
+      width: parent.width
+      columns: Math.max(1, Math.min(4, controlRow.modelData.options.length))
+      spacing: Style.spacing.xs
+
+      readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+
+      Repeater {
+        model: controlRow.modelData.options
+
+        Button {
+          id: controlPill
+          required property string modelData
+          required property int index
+
+          width: controlGrid.cellWidth
+          text: Model.controlOptionLabel(controlRow.modelData.id, modelData, Commons.I18n.t, Commons.I18n.formatNumber)
+          fontSize: Style.font.caption
+          foreground: root.bar.foreground
+          fontFamily: root.bar.fontFamily
+          horizontalPadding: Style.spacing.sm
+          verticalPadding: Style.spacing.controlPaddingY
+          bordered: true
+
+          active: controlRow.modelData.type === "choice" && controlRow.value === modelData
+          selected: ddc.armed === controlRow.modelData.id + ":" + modelData
+          hasCursor: root.cursorActive && root.focusSection === controlRow.section && root.selectedIndex === index
+          onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(controlPill)
+
+          onClicked: ddc.press(controlRow.modelData.id, modelData)
+          onHovered: function(isHovered) { if (isHovered) root.pointAt(controlRow.section, controlPill.index) }
+        }
+      }
+    }
   }
 
   // Extend puts each display beside the others; Mirror shows the built-in

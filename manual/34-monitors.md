@@ -37,6 +37,8 @@ That takes a pixel size between 9 and 20, and moves the Omarchy shell, GTK appli
 
 Monitor brightness is controlled by the dedicated function keys for brightness up/down. Hold `Shift` while pressing them to go to maximum or minimum brightness. The keys control the display you're focused on, so external monitors are adjusted the same way as the laptop screen, either through a kernel backlight the monitor exposes or over DDC/CI (the standard for controlling a monitor over its cable).
 
+External monitors that speak DDC/CI also have an **Advanced** switch at the bottom of the display panel. It shows the monitor's own controls, the ones otherwise buried in its button menu: contrast, color preset, red, green and blue levels, picture mode, speaker volume, and input. Only the ones your monitor reports are listed. Switching the input and resetting the colors take a second press, since the first can leave you looking at a blank screen. The same controls are on the command line as `omarchy monitor controls DP-1`.
+
 ### Extending and mirroring laptop displays
 
 When you connect an external screen to your laptop, the display is automatically extended. You can change that to mirroring instead with _Extend_ | _Mirror_ in the display panel, _Trigger > Hardware_ in the Omarchy menu, or `Super + Ctrl + Alt + Delete`. This is especially helpful if that external screen is a projector, and you want to show something while working.

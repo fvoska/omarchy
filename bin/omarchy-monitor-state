@@ -42,8 +42,16 @@ brightness_json=$(for file in "$brightness_dir"/*; do
   [[ -f $file ]] && printf '%s\t%s\n' "${file##*/}" "$(<"$file")"
 done | jq -R -n '[inputs | split("\t") | select(.[1] | test("^[0-9]+$")) | {(.[0]): (.[1] | tonumber)}] | add // {}')
 
-printf '%s\n' "$monitors_json" | jq -c --argjson brightness "$brightness_json" \
-  '[.[] | {name, make, model, enabled:(.disabled != true), focused:(.focused == true), width, height, physicalWidth, physicalHeight, refreshRate, scale, x, y, transform, mirrorOf, availableModes:(.availableModes // []), brightness:($brightness[.name] // null)}]'
+# The displays the brightness reads above reached over DDC, which leaves each
+# one's bus number behind: they have controls of their own to offer.
+ddc_json=$(for file in "$brightness_dir"/*; do
+  bus=""
+  read -r bus _ 2>/dev/null <"${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-display-ddc/${file##*/}.bus"
+  [[ $bus =~ ^[0-9]+$ ]] && printf '%s\n' "${file##*/}"
+done 2>/dev/null | jq -R -n '[inputs]')
+
+printf '%s\n' "$monitors_json" | jq -c --argjson brightness "$brightness_json" --argjson ddc "$ddc_json" \
+  '[.[] | {name, make, model, enabled:(.disabled != true), focused:(.focused == true), width, height, physicalWidth, physicalHeight, refreshRate, scale, x, y, transform, mirrorOf, availableModes:(.availableModes // []), brightness:($brightness[.name] // null), ddc:(.name as $name | $ddc | index($name) != null)}]'
 
 # Whether the mirror is Omarchy's own, which the panel can turn back off.
 if omarchy-hyprland-toggle-enabled internal-monitor-mirror; then

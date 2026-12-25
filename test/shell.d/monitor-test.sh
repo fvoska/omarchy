@@ -162,6 +162,32 @@ assertDeepEqual(
 
 assertDeepEqual(monitor.parseDisplays('{'), { displays: [], enabledDisplayCount: 0 }, 'monitor handles invalid display JSON')
 
+assertDeepEqual(
+  monitor.parseControls(JSON.stringify([
+    { id: 'brightness', type: 'range', value: 40, max: 80 },
+    { id: 'contrast', type: 'range', value: 75, max: 100 },
+    { id: 'preset', type: 'choice', value: '05', options: ['05', '0b', 'f0'] },
+    { id: 'mode', type: 'choice', value: '00', options: ['00', 'f0'] },
+    { id: 'input', type: 'choice', value: '11', options: ['11', '13'] }
+  ])),
+  {
+    controls: [
+      { id: 'contrast', type: 'range', max: 100, options: [] },
+      { id: 'preset', type: 'choice', max: 0, options: ['05', '0b'] },
+      { id: 'input', type: 'choice', max: 0, options: ['11', '13'] }
+    ],
+    values: { contrast: 75, preset: '05', input: '11' },
+    brightness: 50
+  },
+  'monitor leaves out presets and modes it cannot name, and choices with one option left, but keeps every input'
+)
+assertDeepEqual(monitor.parseControls(''), { controls: [], values: {}, brightness: -1 }, 'monitor handles a display that offers no controls')
+assertDeepEqual(
+  monitor.queueSet([{ monitor: 'DP-1', id: 'red', value: 1 }, { monitor: 'DP-2', id: 'red', value: 2 }], { monitor: 'DP-1', id: 'red', value: 3 }),
+  [{ monitor: 'DP-2', id: 'red', value: 2 }, { monitor: 'DP-1', id: 'red', value: 3 }],
+  'monitor keeps only the latest waiting value of one display\'s control'
+)
+
 // Rapid text-size steps must queue the latest value while textScaleProc is
 // running instead of dropping it and leaving textSizePreviewIndex stuck, and
 // mouse slider release must keep the preview stop until Style catches up.

@@ -364,6 +364,80 @@ function parseDisplays(raw) {
   }
 }
 
+// omarchy-monitor-controls' list, split into what each control is and where
+// it's set.
+function parseControls(json) {
+  var list = []
+  try { list = JSON.parse(String(json || "[]")) } catch (e) {}
+  var result = { controls: [], values: {}, brightness: -1 }
+  if (!Array.isArray(list)) return result
+
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry || !entry.id) continue
+    // The panel has its own row for this one, in percent.
+    if (entry.id === "brightness") {
+      result.brightness = clampBrightness(entry.value * 100 / entry.max)
+      continue
+    }
+    var options = entry.type === "action" ? ["1"] : []
+    if (entry.type === "choice") {
+      options = (entry.options || []).filter(function(value) { return controlOptionLabel(entry.id, value) !== "" })
+      // Nothing to choose between.
+      if (options.length < 2) continue
+    }
+    result.controls.push({ id: entry.id, type: entry.type, max: entry.max || 0, options: options })
+    if (entry.value !== undefined) result.values[entry.id] = entry.value
+  }
+  return result
+}
+
+// The values the MCCS standard names. Presets and modes it doesn't are left
+// out, since a bare code says nothing; an unnamed input still shows its code,
+// as hiding it could hide the port something is plugged into. 1b is outside
+// the standard, but it's what displays with a USB-C input use for it.
+var PRESET_KELVIN = { "03": 4000, "04": 5000, "05": 6500, "06": 7500, "07": 8200, "08": 9300, "09": 10000, "0a": 11500 }
+var PRESET_USER = { "0b": 1, "0c": 2, "0d": 3 }
+var INPUT_NAMES = {
+  "01": "VGA-1", "02": "VGA-2", "03": "DVI-1", "04": "DVI-2", "0f": "DP-1", "10": "DP-2",
+  "11": "HDMI-1", "12": "HDMI-2", "1b": "USB-C"
+}
+
+function controlOptionLabel(id, value, tr, number) {
+  var t = tr || function(key, english) { return english }
+  var n = number || String
+  if (id === "reset") return t("monitor.resetColors", "Reset colors")
+  if (id === "input") return INPUT_NAMES[value] || "0x" + value
+  if (id === "mode") return {
+    "00": t("monitor.modeStandard", "Standard"),
+    "01": t("monitor.modeProductivity", "Productivity"),
+    "02": t("monitor.modeMixed", "Mixed"),
+    "03": t("monitor.modeMovie", "Movie"),
+    "04": t("monitor.modeUser", "User"),
+    "05": t("monitor.modeGames", "Games"),
+    "06": t("monitor.modeSports", "Sports")
+  }[value] || ""
+  if (id === "preset") {
+    if (value === "01") return "sRGB"
+    if (value === "02") return t("monitor.presetNative", "Native")
+    if (PRESET_KELVIN[value]) return n(PRESET_KELVIN[value]) + " K"
+    if (PRESET_USER[value]) return t("monitor.presetUser", "User %1").replace("%1", n(PRESET_USER[value]))
+  }
+  return ""
+}
+
+function controlNeedsConfirm(id) {
+  return id === "input" || id === "reset"
+}
+
+// The queue with this set in it, replacing one still waiting for the same
+// control so a drag doesn't trail behind the pointer.
+function queueSet(queue, entry) {
+  return queue.filter(function(waiting) {
+    return waiting.monitor !== entry.monitor || waiting.id !== entry.id
+  }).concat([entry])
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     clampBrightness: clampBrightness,
@@ -382,6 +456,10 @@ if (typeof module !== "undefined") {
     placeDisplay: placeDisplay,
     sameLayout: sameLayout,
     displaySpecs: displaySpecs,
-    parseDisplays: parseDisplays
+    parseDisplays: parseDisplays,
+    parseControls: parseControls,
+    controlOptionLabel: controlOptionLabel,
+    controlNeedsConfirm: controlNeedsConfirm,
+    queueSet: queueSet
   }
 }

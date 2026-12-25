@@ -1,0 +1,134 @@
+#!/bin/bash
+
+# omarchy:summary=Show or set an external monitor's own picture, input, and speaker controls over DDC/CI.
+# omarchy:group=monitor
+# omarchy:args=<monitor> [<control> [<value>]]
+# omarchy:examples=omarchy monitor controls DP-1 | omarchy monitor controls DP-1 contrast 75 | omarchy monitor controls DP-1 input 0f
+
+# Only the controls worth offering are here: power off and factory reset can
+# leave a screen dark or lose its setup, and maker-specific codes mean something
+# else on every model.
+declare -A codes=([brightness]=10 [contrast]=12 [preset]=14 [red]=16 [green]=18 [blue]=1A [mode]=DC [volume]=62 [input]=60 [reset]=08)
+
+usage() {
+  echo "Usage: omarchy-monitor-controls <monitor> [<control> [<value>]]" >&2
+  echo "Controls: brightness contrast preset red green blue mode volume input reset" >&2
+  exit 1
+}
+
+(( $# >= 1 && $# <= 3 )) || usage
+
+monitor="$1"
+control="${2:-}"
+value="${3:-}"
+cache_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-display-ddc/${monitor//[^[:alnum:]_.-]/_}.bus"
+
+# The brightness command decides whether a display is one to talk DDC to, and
+# caches the bus it's on once it answers. A display it dims another way, or
+# that doesn't answer, has no bus there.
+cached_bus() {
+  local bus=""
+  [[ -r $cache_file ]] && read -r bus _ <"$cache_file"
+  [[ $bus =~ ^[0-9]+$ ]] && printf '%s\n' "$bus"
+}
+
+find_bus() {
+  cached_bus && return
+  omarchy-brightness-display --monitor "$monitor" >/dev/null 2>&1
+  cached_bus
+}
+
+[[ -z $control || -n ${codes[$control]:-} ]] || usage
+
+if (( $# == 3 )); then
+  code="${codes[$control]}"
+
+  case "$control" in
+  preset | mode | input)
+    [[ $value =~ ^[0-9A-Fa-f]{2}$ ]] || usage
+    value="0x$value"
+    ;;
+  reset)
+    [[ $value == "1" ]] || usage
+    ;;
+  *)
+    [[ $value =~ ^[0-9]{1,5}$ ]] || usage
+    value=$(( 10#$value ))
+    ;;
+  esac
+
+  bus=$(find_bus) || exit 1
+  ddcutil --bus "$bus" --skip-ddc-checks --noverify setvcp "$code" "$value" >/dev/null 2>&1
+  exit
+fi
+
+bus=$(find_bus) || exit 1
+
+# One line per feature the display lists, with the values it lists for it:
+# "14 05 08 0B". Displays space the string as they like, or not at all, so it's
+# read by its brackets and two-digit codes.
+features=$(ddcutil --bus "$bus" --skip-ddc-checks capabilities --terse 2>/dev/null | awk '
+  match($0, /vcp *\(/) {
+    text = toupper(substr($0, RSTART + RLENGTH))
+    depth = 1
+    for (i = 1; i <= length(text) && depth > 0; i++) {
+      char = substr(text, i, 1)
+      if (char == "(") depth++
+      else if (char == ")") depth--
+      else if (substr(text, i, 2) ~ /^[0-9A-F][0-9A-F]$/) {
+        if (depth == 1) line[++count] = substr(text, i, 2)
+        else if (depth == 2 && count) line[count] = line[count] " " substr(text, i, 2)
+        i++
+      }
+    }
+    for (i = 1; i <= count; i++) print line[i]
+    exit
+  }
+')
+
+declare -A listed=()
+while read -r code options; do
+  [[ -n $code ]] && listed[$code]="$options"
+done <<<"$features"
+
+# Every control, or only the one asked for.
+wanted=(brightness contrast preset red green blue mode volume input)
+[[ -z $control ]] || wanted=("$control")
+
+read_codes=()
+for control in "${wanted[@]}"; do
+  code="${codes[$control]}"
+  [[ -v listed[$code] ]] && read_codes+=("$code")
+done
+(( ${#read_codes[@]} > 0 )) || exit 1
+
+# "VCP 12 C 75 100" for a range, "VCP 14 SNC x05" or "VCP 14 CNC x00 xff x00 x05"
+# for a choice, whose value is the last byte. One that can't be read is left out.
+values=$(ddcutil --bus "$bus" --skip-ddc-checks getvcp "${read_codes[@]}" --brief 2>/dev/null)
+
+entries=""
+for control in "${wanted[@]}"; do
+  code="${codes[$control]}"
+  reading=$(awk -v code="$code" '$1 == "VCP" && toupper($2) == code { print $3, $NF, $4, $5; exit }' <<<"$values")
+  read -r type last current maximum <<<"$reading"
+
+  case "$control" in
+  preset | mode | input)
+    [[ $type =~ ^(SNC|CNC)$ && $last =~ ^x[0-9A-Fa-f]{2}$ && -n ${listed[$code]} ]] || continue
+    entries+="$control choice ${last#x} 0 ${listed[$code]}"$'\n'
+    ;;
+  *)
+    [[ $type == "C" && $current =~ ^[0-9]+$ && $maximum =~ ^[0-9]+$ ]] && (( maximum > 0 )) || continue
+    entries+="$control range $current $maximum"$'\n'
+    ;;
+  esac
+done
+
+# Nothing answered, so the reset below would be all there is to show.
+[[ -n $entries ]] || exit 1
+(( $# == 1 )) && [[ -v listed[08] ]] && entries+="reset action 0 0"$'\n'
+
+printf '%s' "$entries" | jq -R -n -c '[inputs | split(" ") | {id: .[0], type: .[1]} + (
+  if .[1] == "range" then {value: (.[2] | tonumber), max: (.[3] | tonumber)}
+  elif .[1] == "choice" then {value: (.[2] | ascii_downcase), options: (.[4:] | map(ascii_downcase) | unique)}
+  else {} end)]'

@@ -134,3 +134,13 @@ monitor_state "$clamshell"
 jq -e 'map(.brightness) == [null, 42]' <<<"${state_lines[7]-}" >/dev/null ||
   fail "monitor state reads each enabled display's brightness" "actual: ${state_lines[7]-<missing>}"
 pass "monitor state reads each enabled display's brightness"
+
+export XDG_RUNTIME_DIR="$test_bin/runtime"
+mkdir -p "$XDG_RUNTIME_DIR/omarchy-brightness-display-ddc"
+echo "unavailable 1" >"$XDG_RUNTIME_DIR/omarchy-brightness-display-ddc/eDP-1.bus"
+echo "7 100 1" >"$XDG_RUNTIME_DIR/omarchy-brightness-display-ddc/DP-1.bus"
+monitor_state "$extended"
+assert_line_count "monitor state answers every line with a DDC display"
+jq -e 'map(.ddc) == [false, true]' <<<"${state_lines[7]-}" >/dev/null ||
+  fail "monitor state marks the displays reached over DDC" "actual: ${state_lines[7]-<missing>}"
+pass "monitor state marks the displays reached over DDC"
